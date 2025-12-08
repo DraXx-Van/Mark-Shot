@@ -3,6 +3,7 @@ import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from datetime import datetime
+import re
 
 app = Flask(__name__)
 
@@ -19,7 +20,9 @@ STUDENT_DATA = [
     {"prn": "MU0341120240233098", "name": "Yug",     "dob": "13/05/2006"}
 ]
 
+# In-memory cache for current process
 student_cache = {}
+
 
 # ------------------------------------------------------------------
 # Portal client
@@ -190,7 +193,6 @@ class CRCEPortalClient:
             # detailed marks from bb.generate script
             script_tags = soup.find_all('script')
             detailed_marks = {}
-            import re
 
             for script in script_tags:
                 if script.string and 'bb.generate' in script.string and 'columns:' in script.string and 'MSE' in script.string:
@@ -319,36 +321,45 @@ class CRCEPortalClient:
         except Exception as e:
             raise e
 
+
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
 def fetch_all_student_data():
+    """
+    Always fetch fresh data for all students.
+    Called on every visit to '/' so marks stay up to date.
+    """
     global student_cache
+    student_cache = {}
+
     client = CRCEPortalClient()
     for student in STUDENT_DATA:
         try:
-            if student['prn'] in student_cache:
-                continue
             success = client.login(student['prn'], student['dob'])
             if success:
                 data = client.get_dashboard_data()
                 student_cache[student['prn']] = {
                     'name': student['name'],
                     'prn': student['prn'],
-                    'data': data
+                    'data': data,
+                    'last_sync': datetime.utcnow().isoformat()
                 }
             else:
                 student_cache[student['prn']] = {
                     'name': student['name'],
                     'prn': student['prn'],
-                    'data': {'error': 'Login failed'}
+                    'data': {'error': 'Login failed'},
+                    'last_sync': datetime.utcnow().isoformat()
                 }
         except Exception as e:
             student_cache[student['prn']] = {
                 'name': student['name'],
                 'prn': student['prn'],
-                'data': {'error': str(e)}
+                'data': {'error': str(e)},
+                'last_sync': datetime.utcnow().isoformat()
             }
+
 
 def calculate_overall_performance(detailed_marks):
     if not detailed_marks:
@@ -373,6 +384,7 @@ def calculate_overall_performance(detailed_marks):
             total_subjects += 1
     return round(total_marks / total_subjects, 2) if total_subjects > 0 else 0
 
+
 def calculate_average_attendance(detailed_marks):
     if not detailed_marks:
         return 0
@@ -388,12 +400,15 @@ def calculate_average_attendance(detailed_marks):
                 continue
     return round(attendance_total / attendance_count, 2) if attendance_count > 0 else 0
 
+
 # ------------------------------------------------------------------
 # Routes
 # ------------------------------------------------------------------
 @app.route('/')
 def index():
+    # Every visit → fetch fresh data for all students
     fetch_all_student_data()
+
     return render_template_string('''<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -426,7 +441,7 @@ def index():
       height:100%;
       margin:0;
       padding:0;
-      overflow-x:hidden;  /* prevent horizontal scroll */
+      overflow-x:hidden;
     }
     body{
       font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
@@ -458,7 +473,6 @@ def index():
       width:100%;
     }
 
-    /* Sidebar */
     .sidebar{
       background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.005));
       border-radius:18px;
@@ -469,7 +483,6 @@ def index():
     }
     .section-title{font-weight:600;color:var(--text);font-size:14px;display:flex;gap:10px;align-items:center;margin-bottom:12px}
 
-    /* Custom dropdown */
     .custom-select{position:relative;margin-bottom:12px}
     .select-btn{
       width:100%;
@@ -488,17 +501,13 @@ def index():
     .select-btn .label i{background:var(--accent-grad);-webkit-background-clip:text;background-clip:text;color:transparent;border-radius:8px;padding:4px}
     .select-arrow{color:var(--muted);font-size:14px}
 
-    /* Dropdown list panel */
     .select-list{
       position:absolute;
       left:0;
       right:0;
       top:calc(100% + 8px);
-
-      /* SOLID glassy background so items behind don't bleed through */
       background: rgba(10, 9, 14, 0.98);
       backdrop-filter: blur(14px);
-
       border-radius:12px;
       padding:10px;
       box-shadow:var(--card-shadow);
@@ -508,15 +517,12 @@ def index():
       overflow-x:hidden;
       z-index:40;
       display:none;
-
-      /* hide scrollbar inside dropdown */
-      scrollbar-width:none;        /* Firefox */
+      scrollbar-width:none;
     }
     .select-list::-webkit-scrollbar{
       width:0;
-      height:0;                    /* Chrome / Edge / Safari */
+      height:0;
     }
-
 
     .select-list .select-item{
       display:flex;
@@ -540,7 +546,6 @@ def index():
     .student-item:hover{box-shadow:var(--glow);transform:translateX(4px)}
     .student-item.active{background:linear-gradient(90deg, rgba(139,92,246,0.08), rgba(245,158,11,0.03));border:1px solid rgba(139,92,246,0.12)}
 
-    /* Leaderboard */
     .leaderboard .leaderboard-item{
       display:flex;
       align-items:center;
@@ -602,7 +607,6 @@ def index():
       margin-left:12px;
     }
 
-    /* Main content */
     .main-content{background:transparent;max-width:100%}
     .student-card{
       background:linear-gradient(180deg, rgba(255,255,255,0.01), rgba(255,255,255,0.005));
@@ -633,7 +637,6 @@ def index():
     .detail-card .label{font-size:12px;color:var(--muted);margin-bottom:6px}
     .detail-card .value{font-weight:800;font-size:16px;color:var(--text)}
 
-    /* Marks chart card */
     .marks-chart-card{
       margin-top:6px;
       margin-bottom:14px;
@@ -696,7 +699,6 @@ def index():
     }
     .low-attendance{color:#ff6b6b;font-weight:700}
 
-    /* Remove unknown right overlay if any */
     .page-right-overlay, .right-overlay, .side-overlay, .bg-strip,
     .purple-strip, .floating-strip, .right-glow, .page-glow{
       display:none !important;
@@ -705,7 +707,6 @@ def index():
     *[style*="position:absolute"][style*="right"]{display:none !important;}
     body::before, body::after{display:none !important;background:none !important;content:none !important;}
 
-    /* Responsive */
     @media (max-width:980px){
       body{padding:16px 10px;}
       .dashboard{grid-template-columns:1fr;}
@@ -765,7 +766,6 @@ def index():
   </div>
 
   <script>
-    /* extra safeguard for random right-side strip */
     (function hideRightStrip(){
       function scanHide(){
         try{
@@ -880,11 +880,8 @@ def index():
             return isNaN(n) ? 0 : n;
           }),
           backgroundColor: colors[exam],
-
-          // only the TOP layer of the stack gets rounded corners
           borderRadius: idx === lastIndex ? {topLeft: 8, topRight: 8} : 0,
           borderSkipped: idx === lastIndex ? false : 'top',
-
           barThickness: 28
         };
       });
@@ -893,7 +890,6 @@ def index():
     }
 
     function renderMarksChartFromData(detailed){
-      // Destroy old chart if present
       if (marksChartInstance){
         try { marksChartInstance.destroy(); } catch(e){}
         marksChartInstance = null;
@@ -904,8 +900,6 @@ def index():
       if (!canvas || !chartData) return;
 
       const ctx = canvas.getContext('2d');
-
-      // ✅ simple breakpoint
       const isMobile = window.innerWidth <= 600;
 
       marksChartInstance = new Chart(ctx, {
@@ -935,18 +929,14 @@ def index():
             x: {
               stacked: true,
               ticks: {
-                // ✅ hide labels completely on mobile
                 display: !isMobile,
                 color: '#9aa0ac',
                 maxRotation: 0,
                 minRotation: 0,
                 autoSkip: false,
                 font: { size: 10 },
-
-                // ✅ desktop: wrap long labels into multiple lines
                 callback: function(value){
-                  if (isMobile) return '';   // just in case
-
+                  if (isMobile) return '';
                   const label = this.getLabelForValue(value);
                   const words = label.split(' ');
                   const lines = [];
@@ -964,7 +954,6 @@ def index():
                   return lines;
                 }
               },
-              // ✅ hide vertical grid lines on mobile too
               grid: {
                 color: 'rgba(255,255,255,0.03)',
                 display: !isMobile
@@ -982,7 +971,6 @@ def index():
         }
       });
     }
-
 
     function loadStudentDetails(prn, name) {
       fetch(`/api/student_details/${prn}`)
@@ -1028,6 +1016,8 @@ def index():
             return ac ? (at/ac).toFixed(2) : '0.00';
           }
 
+          const lastSync = data.last_sync ? new Date(data.last_sync).toLocaleString() : 'N/A';
+
           let html = `
             <div class="student-card">
               <div class="student-header">
@@ -1053,7 +1043,7 @@ def index():
                 </div>
                 <div class="detail-card">
                   <div class="label">Last Sync</div>
-                  <div class="value">${new Date().toLocaleString()}</div>
+                  <div class="value">${lastSync}</div>
                 </div>
               </div>
 
@@ -1180,6 +1170,7 @@ def index():
 </body>
 </html>''')
 
+
 @app.route('/api/fetch_data', methods=['POST'])
 def fetch_student_data():
     data = request.get_json()
@@ -1202,10 +1193,11 @@ def fetch_student_data():
     except Exception as e:
         return jsonify({'message': f'Error fetching data: {str(e)}'}), 500
 
+
 @app.route('/api/overall_leaderboard')
 def overall_leaderboard():
     try:
-        fetch_all_student_data()
+        # Uses data that was freshly fetched on visiting '/'
         leaderboard_data = []
         for student in STUDENT_DATA:
             student_entry = student_cache.get(student['prn'])
@@ -1228,10 +1220,10 @@ def overall_leaderboard():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/api/attendance_leaderboard')
 def attendance_leaderboard():
     try:
-        fetch_all_student_data()
         leaderboard_data = []
         for student in STUDENT_DATA:
             student_entry = student_cache.get(student['prn'])
@@ -1254,6 +1246,7 @@ def attendance_leaderboard():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/api/students')
 def get_students():
     try:
@@ -1261,10 +1254,14 @@ def get_students():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+
 @app.route('/api/student_details/<prn>')
 def get_student_details(prn):
     try:
+        # 1️⃣ Use data fetched when visiting '/'
         student_entry = student_cache.get(prn)
+
+        # 2️⃣ If not present (API called directly), fetch fresh for this PRN
         if not student_entry:
             student_info = next((s for s in STUDENT_DATA if s['prn'] == prn), None)
             if not student_info:
@@ -1279,13 +1276,15 @@ def get_student_details(prn):
             student_entry = {
                 'name': student_info['name'],
                 'prn': student_info['prn'],
-                'data': data
+                'data': data,
+                'last_sync': datetime.utcnow().isoformat()
             }
             student_cache[prn] = student_entry
 
         return jsonify(student_entry)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
 
 if __name__ == '__main__':
     import os
